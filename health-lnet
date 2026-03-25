@@ -59,8 +59,8 @@ meta_data() {
 </parameter>
 
 <parameter name="host" required="1">
-<longdesc lang="en">The remote host to check against</longdesc>
-<shortdesc lang="en">Remote host</shortdesc>
+<longdesc lang="en">The remote host/NID to check against</longdesc>
+<shortdesc lang="en">Remote NID</shortdesc>
 <content type="string"/>
 
 <parameter name="timeout" reloadable="1">
@@ -68,12 +68,17 @@ meta_data() {
 <shortdesc lang="en">Lctl ping timeout</shortdesc>
 <content type="integer" default="3"/>
 
+
+<parameter name="lctl" reloadable="1">
+<longdesc lang="en">Use lctl for ping (instead of ping)</longdesc>
+<shortdesc lang="en">Use lctl</shortdesc>
+<content type="integer" default="1"/>
+
 <parameter name="ping_attempts" reloadable="1">
 <longdesc lang="en">The number of attempts in ping mode</longdesc>
 <shortdesc lang="en">Ping count</shortdesc>
 <content type="integer" default="5"/>
 </parameter>
-
 </parameters>
 
 <actions>
