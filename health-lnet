@@ -49,7 +49,7 @@ meta_data() {
 <parameter name="state" unique="0">
 <longdesc lang="en">Location to store the resource state in.</longdesc>
 <shortdesc lang="en">State file</shortdesc>
-<content type="string" default="${HA_VARRUN%%/}/health-lustre-${OCF_RESOURCE_INSTANCE}.state" />
+<content type="string" default="${HA_VARRUN%%/}/health-lnet-${OCF_RESOURCE_INSTANCE}.state" />
 </parameter>
 
 <parameter name="dampening" reloadable="1">
@@ -62,17 +62,20 @@ meta_data() {
 <longdesc lang="en">The remote host/NID to check against</longdesc>
 <shortdesc lang="en">Remote NID</shortdesc>
 <content type="string"/>
+</parameter>
 
 <parameter name="timeout" reloadable="1">
 <longdesc lang="en">Timeout for ping/lctl ping</longdesc>
 <shortdesc lang="en">Lctl ping timeout</shortdesc>
 <content type="integer" default="3"/>
+</parameter>
 
 
 <parameter name="lctl" reloadable="1">
 <longdesc lang="en">Use lctl for ping (instead of ping)</longdesc>
 <shortdesc lang="en">Use lctl</shortdesc>
-<content type="integer" default="1"/>
+<content type="string" default="true"/>
+</parameter>
 
 <parameter name="ping_attempts" reloadable="1">
 <longdesc lang="en">The number of attempts in ping mode</longdesc>
