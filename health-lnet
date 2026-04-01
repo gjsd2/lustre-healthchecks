@@ -1,17 +1,14 @@
-#!/bin/sh
+#!/usr/bin/env python3
 #
 #
 #	health-lnet OCF RA
 #
-
 # License:      GNU General Public License (GPL)v2
-# Description:  Manages ZFS and Lustre on a shared storage
-# Written by:   Gabriele Paciucci
-# Release Date: 01 November 2016
-# Release Version: 0.99.4
-# Copyright (c) 2009 Andrew Beekhof
-# Copyright (c) 2016, Intel Corporation
-# Copyright (c) 2026 Gwen Dawes
+# Description:  Detects issues with lnet connections in a Lustre filesystem
+# Written by:   Gwen Dawes
+# Release Date: 01 May 2026
+# Release Version: 0.10.1
+# Copyright (c) 2026 University of Cambridge
 
 #
 # This program is free software; you can redistribute it and/or modify
@@ -33,250 +30,145 @@
 # along with this program.
 # If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
 #
-
-meta_data() {
-    cat <<END
-<?xml version="1.0"?>
-<resource-agent name="health-lnet" version="0.99.5">
-<version>1.1</version>
-
-<longdesc lang="en">System health agent that measures the health status of Lnet and updates the #health-lnet attribute.</longdesc>
-<shortdesc lang="en">System health Lnet selfcheck</shortdesc>
-
-<parameters>
-<parameter name="state" unique="0">
-<longdesc lang="en">Location to store the resource state in.</longdesc>
-<shortdesc lang="en">State file</shortdesc>
-<content type="string" default="${HA_VARRUN%%/}/health-lnet-${OCF_RESOURCE_INSTANCE}.state" />
-</parameter>
-
-<parameter name="dampening" reloadable="1">
-<longdesc lang="en">The time to wait (dampening) in seconds for further changes before writing</longdesc>
-<shortdesc lang="en">The time to wait (dampening) in seconds for further changes before writing</shortdesc>
-<content type="string" default="30s"/>
-</parameter>
-
-<parameter name="hosts" required="1">
-<longdesc lang="en">The remote hosts/NIDs to check against</longdesc>
-<shortdesc lang="en">Remote NID</shortdesc>
-<content type="string"/>
-</parameter>
-
-<parameter name="devices" required="1">
-<longdesc lang="en">The interfaces to check using</longdesc>
-<shortdesc lang="en">interfaces</shortdesc>
-<content type="string"/>
-</parameter>
-
-<parameter name="allowed_fail_hosts" reloadable="1">
-<longdesc lang="en">Number of hosts that can fail</longdesc>
-<shortdesc lang="en">Allowed host failcount</shortdesc>
-<content type="integer" default="0"/>
-</parameter>
-
-<parameter name="allowed_fail_devices" reloadable="1">
-<longdesc lang="en">Number of devices that can fail</longdesc>
-<shortdesc lang="en">Allowed device failcount</shortdesc>
-<content type="integer" default="0"/>
-</parameter>
-
-<parameter name="timeout" reloadable="1">
-<longdesc lang="en">Timeout for ping/lctl ping</longdesc>
-<shortdesc lang="en">Lctl ping timeout</shortdesc>
-<content type="integer" default="3"/>
-</parameter>
-
-<parameter name="lctl" reloadable="1">
-<longdesc lang="en">Use lctl for ping (instead of ping)</longdesc>
-<shortdesc lang="en">Use lctl</shortdesc>
-<content type="string" default="true"/>
-</parameter>
-
-<parameter name="ping_attempts" reloadable="1">
-<longdesc lang="en">The number of attempts in ping mode</longdesc>
-<shortdesc lang="en">Ping count</shortdesc>
-<content type="integer" default="2"/>
-</parameter>
-
-</parameters>
-
-<actions>
-<action name="start"        timeout="30s" />
-<action name="stop"         timeout="10s" />
-<action name="monitor"      timeout="60s" interval="30s" start-delay="0s" />
-<action name="reload-agent" timeout="20s" />
-<action name="meta-data"    timeout="5s" />
-<action name="validate-all"   timeout="10s" depth="0" />
-</actions>
-</resource-agent>
-END
-}
-
-
+import os
+import sys
+from subprocess import Popen, PIPE
+import yaml
 #######################################################################
-
 #######################################################################
 # Initialization:
-
-: ${OCF_FUNCTIONS:="${OCF_ROOT}/resource.d/heartbeat/.ocf-shellfuncs"}
-. "${OCF_FUNCTIONS}"
-: ${__OCF_ACTION:="$1"}
-
+OCF_FUNCTIONS_DIR = os.environ.get('OCF_FUNCTIONS_DIR', '%s/lib/heartbeat' % os.environ.get('OCF_ROOT'))
+sys.path.append(OCF_FUNCTIONS_DIR)
+import ocf
 #######################################################################
 
+def cmd(cmd):
+    '''Subprocess wrapper with debugging.'''
+    p = Popen(['/usr/sbin/lnetctl']+cmd,stdout=PIPE)
+    o, _ = p.communicate()
+    ocf.logger.debug(cmd, p.returncode, o)
+    return o, p.returncode
 
-health_lnet_usage() {
-	cat <<END
-usage: $0 {start|stop|monitor|migrate_to|migrate_from|validate-all|meta-data}
+def lnetctl(cmd):
+    '''lnetctl wrapper with yaml loading.'''
+    o, r = cmd(['/usr/sbin/lnetctl']+cmd)
+    try:
+        return yaml.safe_load(o), r
+    except:
+        return o, r
 
-Expects to have a fully populated OCF RA-compliant environment set.
-END
-}
+def start(state):
+    '''OCF compatible start function.'''
+    o, r = cmd(['/usr/sbin/modprobe','lustre'])
+    if r > 0:
+        return OCF_ERR_INSTALLED
+    open(state, 'a').close()
+    return OCF_SUCCESS
 
-health_lnet_start() {
-    modprobe lustre
-    rc=$?
-    if [ $rc -ne 0 ]; then
-        return $OCF_ERR_INSTALLED
-    fi
-	health_lnet_monitor
-	if [ $? =  $OCF_SUCCESS ]; then
-		return $OCF_SUCCESS
-	fi
-    touch "${OCF_RESKEY_state}"
-	health_lnet_update
-}
+def stop(state):
+    '''OCF compatible stop function.'''
+    os.remove(state)
+    return OCF_SUCCESS
 
-health_lnet_stop() {
-    rm -f "${OCF_RESKEY_state}"
-    return $OCF_SUCCESS
-}
+def test_snid(snid):
+    '''lnetctl should be able to detect if an interface carrier is down, but in case it doesn't, go check that too.'''
+    if 'status' in snid and snid['status'] != 'up': return False
+    if 'interfaces' in snid:
+        for iface_num in snid['interfaces']:
+            iface = snid['interfaces'][int_num]
+            with open(f'/sys/class/net/{iface}/carrier') as f:
+                if f.read().strip() != '1': return False
+            with open(f'/sys/class/net/{iface}/operstate') as f:
+                if f.read().strip() != 'up': return False
+    return True
 
-health_lnet_monitor() {
-    if [ -f "${OCF_RESKEY_state}" ]; then
-        health_lnet_update
-        if [ $? -eq 0 ]; then
-            return $OCF_SUCCESS
-        fi
-        return $OCF_ERR_GENERIC
-    fi
-    return $OCF_NOT_RUNNING
-}
+def monitor(state, source_net, dest_nids, timeout, allowed_fail_dests, allowed_fail_sources, dampening):
+    '''OCF compatible monitor function.'''
+    if os.path.exists(state):
+        if update(source_net, dest_nids, timeout, allowed_fail_dests, allowed_fail_sources, dampening) == 0:
+            return OCF_SUCCESS
+        return OCF_ERR_GENERIC
+    return OCF_NOT_RUNNING
 
-health_lnet_update() {
-    l_health='yellow'
-    failed_devices=0
-    for device in $OCF_RESKEY_devices; do
-    ocf_log debug "Looking at $device"
-        # first I'm testing if I have the physical link up.
-        # If not I give up without any additional tests.
-        # but first we need to find which is the device we are using on the localhost.
+def update(source_net, dest_nids, timeout, allowed_fail_dests, allowed_fail_sources, dampening):
+    '''Figure out the source nids from the net, then lnetctl ping all destinations from all sources
+On too many failures, flag health as red, otherwise green.'''
+    dest_nids = dest_nids.split(',')
+    source_nids=[]
+    networks, r = lnetctl(['net','show'])
+    for net in networks['net']:
+        if 'net type' in net and net['net type'] == source_net:
+            if 'local NI(s)' in net:
+                source_nids = net['local NI(s)']
+    failed_snids=0
+    for snid in source_nids:
+        if not test_snid(snid):
+            failed_snids += 1
+        else:
+            failed_dnids=0
+            for dnid in dest_nids:
+                o, r = lnetctl(['ping',dnid,'--timeout',timeout,'--source',snid]
+                if r > 0: failed_dnids += 1
+            if failed_dnids > allowed_fail_dests:
+                failed_snids += 1
+    if failed_snids > allowed_fail_sources:
+        health = 'red'
+    else:
+        health = 'green'
+    o, r = cmd('/usr/sbin/attrd_updater','-n','#health-lnet','-B',health,'-d',f'{dampening}s'])
+    return r
 
-        CARRIER=/sys/class/net/$device/carrier
-        OPERSTATE=/sys/class/net/$device/operstate
+def main():
+    agent = ocf.Agent(
+        'health-lnet',
+        shortdesc='System health Lnet selfcheck',
+        longdesc='System health agent that measures the health status of Lnet and updates the #health-lnet attribute.')
+    agent.add_parameter(
+        'state',
+        shortdesc='State file',
+        longdesc='Location to store the resource state in',
+        default=f'/var/run/health-lnet-{OCF_RESOURCE_INSTANCE}.state')
+    agent.add_parameter(
+        'dampening',
+        shortdesc='time to wait before rewrite',
+        longdesc='The time to wait (dampening) in seconds for further changes before writing',
+        content_type='integer',
+        default=30)
+    agent.add_parameter(
+        'dest_nids',
+        shortdesc='Destination NIDs',
+        longdesc='Comma separated list of destination NIDs to check against',
+        required=True)
+    agent.add_parameter(
+        'source_net',
+        longdesc='The source net to check using. Will figure out the source NIDs from lnetctl.',
+        shortdesc='Source net',
+        required=True)
+    agent.add_parameter(
+        'allowed_fail_dests',
+        longdesc='Number of destinations that can fail per source NID',
+        shortdesc='Allowed dest failcount',
+        content_type='integer',
+        default=0)
+    agent.add_parameter(
+        'allowed_fail_sources',
+        longdesc='Number of source NIDs that can fail',
+        shortdesc='Allowed source failcount',
+        content_type='integer',
+        default=0)
+    agent.add_parameter(
+        'timeout',
+        longdesc='Timeout for lnetctl ping',
+        shortdesc='lnetctl ping timeout',
+        content_type='integer',
+        default=3)
 
-        CAR_STAT=$(cat $CARRIER)
-        OPER_STAT=$(cat $OPERSTATE)
+    agent.add_action('start', timeout=30, handler=start)
+    agent.add_action('stop', timeout=10, handler=stop)
+    agent.add_action('monitor', timeout=30, interval=30, handler=monitor)
+    agent.add_action('reload', timeout=20, handler=start)
+    setLoglevel(ocf.is_true(ocf.get_parameter('verbose', 'false')))
+    agent.run()
 
-        if [ "$CAR_STAT" == "1" ] && [ "$OPER_STAT" == "up" ]; then
-            failed_hosts=0
-            for host in $OCF_RESKEY_hosts; do
-                ocf_log debug "Looking at $host"
-                if [ ${OCF_RESKEY_lctl} == "true" ]; then
-                    ocf_log debug "lctl ping $host $OCF_RESKEY_timeout 2>&1"
-                    l_out=`lctl ping $host $OCF_RESKEY_timeout 2>&1`; rc=$?
-                    case $rc in
-                        0) ocf_log debug "$host is responding" ;;
-                        1) ocf_log warn "$host is inactive: $lctl_out"
-                           failed_hosts=`expr $failed_hosts + 1` ;;
-                        *) ocf_log err "Unexpected result for 'lctl ping $host $OCF_RESKEY_timeout' $rc: $l_out" ;;
-                    esac
-                else
-                    ocf_log debug "ping $host -n -q -W $OCF_RESKEY_timeout -c $OCF_RESKEY_ping_attempts 2>&1"
-                    p_out=`ping $host -n -q -W $OCF_RESKEY_timeout -c $OCF_RESKEY_ping_attempts 2>&1`; rc=$?
-                    case $rc in
-                        0) ocf_log debug "$host is responding to ping" ;;
-                        1) ocf_log warn "$host is inactive: $p_out"
-                           failed_hosts=`expr $failed_hosts + 1` ;;
-                        *) ocf_log err "Unexpected result for 'ping $host -n -q -W $OCF_RESKEY_timeout -c $OCF_RESKEY_ping_attempts' $rc: $p_out" ;;
-                    esac
-                fi
-            done
-            if [ $failed_hosts -gt $OCF_RESKEY_allowed_fail_hosts ]; then
-                failed_hosts=`expr $failed_devices + 1`
-            fi
-        else
-            failed_hosts=`expr $failed_devices + 1`
-        fi
-    done
-    if [ $failed_hosts -gt $OCF_RESKEY_allowed_fail_devices ]; then
-        l_health='red'
-    else
-        l_health='green'
-    fi
-
-    attrd_updater -n "#health-lnet" -B "$l_health" -d "${OCF_RESKEY_dampening}"
-    rc=$?
-    case $rc in
-        0) ocf_log debug "Updated $OCF_RESKEY_name = $score" ;;
-        *) ocf_log warn "Could not update $OCF_RESKEY_name = $score: rc=$rc";;
-    esac
-    if [ $rc -ne 0 ]; then
-        return $rc
-    fi
-    return 0
-}
-
-
-: ${OCF_RESKEY_CRM_meta_interval:=0}
-: ${OCF_RESKEY_CRM_meta_globally_unique:="false"}
-
-if [ -z "$OCF_RESKEY_state" ]; then
-    state="${HA_VARRUN%%/}/health-lnet-${OCF_RESOURCE_INSTANCE}.state"
-    if [ "${OCF_RESKEY_CRM_meta_globally_unique}" = "false" ]; then
-        # Strip off the trailing clone marker
-        OCF_RESKEY_state=$(echo $state | sed s/:[0-9][0-9]*\.state/.state/)
-    else
-        OCF_RESKEY_state="$state"
-    fi
-fi
-
-if [ -z "${OCF_RESKEY_dampening}" ]; then
-    OCF_RESKEY_dampening="30s"
-fi
-if [ -z "${OCF_RESKEY_timeout}" ]; then
-    OCF_RESKEY_timeout="3"
-fi
-if [ -z "${OCF_RESKEY_ping_attempts}" ]; then
-    OCF_RESKEY_ping_attempts="2"
-fi
-if [ -z "${OCF_RESKEY_lctl}" ]; then
-    OCF_RESKEY_lctl="true"
-fi
-if [ -z "${OCF_RESKEY_allowed_fail_devices}" ]; then
-    OCF_RESKEY_allowed_fail_devices=0
-fi
-if [ -z "${OCF_RESKEY_allowed_fail_hosts}" ]; then
-    OCF_RESKEY_allowed_fail_hosts=0
-fi
-
-case $__OCF_ACTION in
-meta-data)	meta_data
-		exit $OCF_SUCCESS
-		;;
-start)		health_lnet_start;;
-stop)		health_lnet_stop;;
-monitor)	health_lnet_monitor;;
-reload)		health_lnet_start;;
-validate-all)	health_lnet_usage
-		exit $OCF_SUCCESS
-		;;
-usage|help)	health_lnet_usage
-		exit $OCF_SUCCESS
-		;;
-*)		health_lnet_usage
-		exit $OCF_ERR_UNIMPLEMENTED
-		;;
-esac
-
-# vim: set filetype=sh expandtab tabstop=4 softtabstop=4 shiftwidth=4 textwidth=80:
+if '__name__' == '__main__':
+    main()
