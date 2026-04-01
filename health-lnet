@@ -70,7 +70,6 @@ meta_data() {
 <content type="integer" default="3"/>
 </parameter>
 
-
 <parameter name="lctl" reloadable="1">
 <longdesc lang="en">Use lctl for ping (instead of ping)</longdesc>
 <shortdesc lang="en">Use lctl</shortdesc>
@@ -168,6 +167,7 @@ health_lnet_update() {
                            l_health=red;;
                         *) ocf_log err "Unexpected result for 'lctl ping $OCF_RESKEY_host $OCF_RESKEY_timeout' $rc: $l_out"
                            l_health=yellow;;
+                    esac
                 else
                     p_out=`ping $OCF_RESKEY_host -n -q -W $OCF_RESKEY_timeout -c $OCF_RESKEY_ping_attempts 2>&1`; rc=$?
                     case $rc in
