@@ -42,16 +42,16 @@ sys.path.append(OCF_FUNCTIONS_DIR)
 import ocf
 #######################################################################
 
-def cmd(cmd):
+def cmd(cmnd):
     '''Subprocess wrapper with debugging.'''
-    p = Popen(['/usr/sbin/lnetctl']+cmd,stdout=PIPE)
-    o, _ = p.communicate()
-    ocf.logger.debug(cmd, p.returncode, o)
+    p = Popen(cmnd,stdout=PIPE,stderr=PIPE)
+    o, e = p.communicate()
+    ocf.logger.debug(f'{cmnd}, {p.returncode}, {o}, {e}')
     return o, p.returncode
 
-def lnetctl(cmd):
+def lnetctl(cmnd):
     '''lnetctl wrapper with yaml loading.'''
-    o, r = cmd(['/usr/sbin/lnetctl']+cmd)
+    o, r = cmd(['/usr/sbin/lnetctl']+cmnd)
     try:
         return yaml.safe_load(o), r
     except:
@@ -59,36 +59,32 @@ def lnetctl(cmd):
 
 def start(state):
     '''OCF compatible start function.'''
-    o, r = cmd(['/usr/sbin/modprobe','lustre'])
+    o, r = cmd(['/usr/sbin/modprobe','lnet'])
     if r > 0:
-        return OCF_ERR_INSTALLED
+        return ocf.OCF_ERR_INSTALLED
     open(state, 'a').close()
-    return OCF_SUCCESS
+    return ocf.OCF_SUCCESS
 
 def stop(state):
     '''OCF compatible stop function.'''
-    os.remove(state)
-    return OCF_SUCCESS
+    if os.path.exists(state):
+        os.remove(state)
+    return ocf.OCF_SUCCESS
 
 def test_snid(snid):
     '''lnetctl should be able to detect if an interface carrier is down, but in case it doesn't, go check that too.'''
-    if 'status' in snid and snid['status'] != 'up': return False
+    if 'status' in snid and snid['status'] != 'up':
+        ocf.logger.warning(f'{snid} not marked as up')
+        return False
     if 'interfaces' in snid:
         for iface_num in snid['interfaces']:
-            iface = snid['interfaces'][int_num]
+            iface = snid['interfaces'][iface_num]
+            ocf.logger.debug(f'Checking {iface} carrier and operstate')
             with open(f'/sys/class/net/{iface}/carrier') as f:
                 if f.read().strip() != '1': return False
             with open(f'/sys/class/net/{iface}/operstate') as f:
                 if f.read().strip() != 'up': return False
     return True
-
-def monitor(state, source_net, dest_nids, timeout, allowed_fail_dests, allowed_fail_sources, dampening):
-    '''OCF compatible monitor function.'''
-    if os.path.exists(state):
-        if update(source_net, dest_nids, timeout, allowed_fail_dests, allowed_fail_sources, dampening) == 0:
-            return OCF_SUCCESS
-        return OCF_ERR_GENERIC
-    return OCF_NOT_RUNNING
 
 def update(source_net, dest_nids, timeout, allowed_fail_dests, allowed_fail_sources, dampening):
     '''Figure out the source nids from the net, then lnetctl ping all destinations from all sources
@@ -96,27 +92,41 @@ On too many failures, flag health as red, otherwise green.'''
     dest_nids = dest_nids.split(',')
     source_nids=[]
     networks, r = lnetctl(['net','show'])
+    ocf.logger.debug(f'source_net: {source_net}')
     for net in networks['net']:
         if 'net type' in net and net['net type'] == source_net:
             if 'local NI(s)' in net:
                 source_nids = net['local NI(s)']
+    ocf.logger.debug(f'source_nids: {source_nids}')
     failed_snids=0
     for snid in source_nids:
         if not test_snid(snid):
+            ocf.logger.warning(f'{snid} failed testing for up state.')
             failed_snids += 1
         else:
             failed_dnids=0
             for dnid in dest_nids:
-                o, r = lnetctl(['ping',dnid,'--timeout',timeout,'--source',snid]
-                if r > 0: failed_dnids += 1
+                o, r = lnetctl(['ping',dnid,'--timeout',f'{timeout}','--source',snid['nid']])
+                if r > 0:
+                    ocf.logger.warning(f'pinging {dnid} from {snid["nid"]} failed')
+                    failed_dnids += 1
             if failed_dnids > allowed_fail_dests:
+                ocf.logger.warning(f'{snid} failed too many destinations.')
                 failed_snids += 1
     if failed_snids > allowed_fail_sources:
         health = 'red'
     else:
         health = 'green'
-    o, r = cmd('/usr/sbin/attrd_updater','-n','#health-lnet','-B',health,'-d',f'{dampening}s'])
+    o, r = cmd(['/usr/sbin/attrd_updater','-n','#health-lnet','-B',health,'-d',f'{dampening}s'])
     return r
+
+def monitor(state, source_net, dest_nids, timeout, allowed_fail_dests, allowed_fail_sources, dampening):
+    '''OCF compatible monitor function.'''
+    if os.path.exists(state):
+        if update(source_net, dest_nids, timeout, allowed_fail_dests, allowed_fail_sources, dampening) == 0:
+            return ocf.OCF_SUCCESS
+        return ocf.OCF_ERR_GENERIC
+    return ocf.OCF_NOT_RUNNING
 
 def main():
     agent = ocf.Agent(
@@ -127,7 +137,7 @@ def main():
         'state',
         shortdesc='State file',
         longdesc='Location to store the resource state in',
-        default=f'/var/run/health-lnet-{OCF_RESOURCE_INSTANCE}.state')
+        default=f'/var/run/health-lnet-{ocf.OCF_RESOURCE_INSTANCE}.state')
     agent.add_parameter(
         'dampening',
         shortdesc='time to wait before rewrite',
@@ -167,8 +177,7 @@ def main():
     agent.add_action('stop', timeout=10, handler=stop)
     agent.add_action('monitor', timeout=30, interval=30, handler=monitor)
     agent.add_action('reload', timeout=20, handler=start)
-    setLoglevel(ocf.is_true(ocf.get_parameter('verbose', 'false')))
     agent.run()
 
-if '__name__' == '__main__':
+if __name__ == '__main__':
     main()
