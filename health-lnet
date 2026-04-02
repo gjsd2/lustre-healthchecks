@@ -110,14 +110,14 @@ On too many failures, flag health as red, otherwise green.'''
                 if r > 0:
                     ocf.logger.warning(f'pinging {dnid} from {snid["nid"]} failed')
                     failed_dnids += 1
-            if failed_dnids > allowed_fail_dests:
+            if failed_dnids > int(allowed_fail_dests):
                 ocf.logger.warning(f'{snid} failed too many destinations.')
                 failed_snids += 1
-    if failed_snids > allowed_fail_sources:
+    if failed_snids > int(allowed_fail_sources):
         health = 'red'
     else:
         health = 'green'
-    o, r = cmd(['/usr/sbin/attrd_updater','-n','#health-lnet','-B',health,'-d',f'{dampening}s'])
+    o, r = cmd(['/usr/sbin/attrd_updater','-n','#health-lnet','-B',health,'-d',f'{dampening}'])
     return r
 
 def monitor(state, source_net, dest_nids, timeout, allowed_fail_dests, allowed_fail_sources, dampening):
