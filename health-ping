@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+#
+#
+#	health-ping OCF RA
+#
+# License:      GNU General Public License (GPL)v2
+# Description:  Detects issues with network connections by pinging
+# Written by:   Gwen Dawes
+# Release Date: 01 May 2026
+# Release Version: 0.10.1
+# Copyright (c) 2026 University of Cambridge
+
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of version 2 of the GNU General Public License as
+# published by the Free Software Foundation.
+#
+# This program is distributed in the hope that it would be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+#
+# Further, this software is distributed without any warranty that it is
+# free of the rightful claim of any third person regarding infringement
+# or the like.  Any license provided herein, whether implied or
+# otherwise, applies only to this software file.  Patent licenses, if
+# any, provided herein do not apply to combinations of this program with
+# other software, or any other product whatsoever.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.
+# If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+#
+import os
+import sys
+from subprocess import Popen, PIPE
+import yaml
+#######################################################################
+#######################################################################
+# Initialization:
+OCF_FUNCTIONS_DIR = os.environ.get('OCF_FUNCTIONS_DIR', '%s/lib/heartbeat' % os.environ.get('OCF_ROOT'))
+sys.path.append(OCF_FUNCTIONS_DIR)
+import ocf
+#######################################################################
+
+def cmd(cmnd):
+    '''Subprocess wrapper with debugging.'''
+    p = Popen(cmnd,stdout=PIPE,stderr=PIPE)
+    o, e = p.communicate()
+    ocf.logger.debug(f'{cmnd}, {p.returncode}, {o}, {e}')
+    return o, p.returncode
+
+def start(state):
+    '''OCF compatible start function.'''
+    open(state, 'a').close()
+    return ocf.OCF_SUCCESS
+
+def stop(state):
+    '''OCF compatible stop function.'''
+    if os.path.exists(state):
+        os.remove(state)
+    return ocf.OCF_SUCCESS
+
+def test_iface(iface):
+    '''detect if an interface carrier is down.'''
+    with open(f'/sys/class/net/{iface}/carrier') as f:
+        if f.read().strip() != '1': return False
+    with open(f'/sys/class/net/{iface}/operstate') as f:
+        if f.read().strip() != 'up': return False
+    return True
+
+def update(source_ifaces, dest_ips, count, timeout, allowed_fail_dests, allowed_fail_sources, dampening):
+    '''Test the interface is up, then ping all destinations from all sources.
+On too many failures, flag health as red, otherwise green.'''
+    source_ifaces = source_ifaces.split(',')
+    dest_ips = dest_ips.split(',')
+    failed_ifaces=0
+    for iface in source_ifaces:
+        if not test_iface(iface):
+            ocf.logger.warning(f'{iface} failed testing for up state.')
+            failed_ifaces += 1
+        else:
+            failed_dips=0
+            for dip in dest_ips:
+                o, r = cmd(['ping',dip,'-n','-q','-I',iface,'-c',f'{count}','-w',f'{timeout}'])
+                if r > 0:
+                    ocf.logger.warning(f'pinging {dip} from {iface} failed')
+                    failed_dips += 1
+            if failed_dips > int(allowed_fail_dests):
+                ocf.logger.warning(f'{iface} failed too many destinations.')
+                failed_ifaces += 1
+    if failed_ifaces > int(allowed_fail_sources):
+        health = 'red'
+    else:
+        health = 'green'
+    o, r = cmd(['/usr/sbin/attrd_updater','-n','#health-ping','-B',health,'-d',f'{dampening}'])
+    return r
+
+def monitor(state, source_ifaces, dest_ips, count, timeout, allowed_fail_dests, allowed_fail_sources, dampening):
+    '''OCF compatible monitor function.'''
+    if os.path.exists(state):
+        if update(source_ifaces, dest_ips, count, timeout, allowed_fail_dests, allowed_fail_sources, dampening) == 0:
+            return ocf.OCF_SUCCESS
+        return ocf.OCF_ERR_GENERIC
+    return ocf.OCF_NOT_RUNNING
+
+def main():
+    agent = ocf.Agent(
+        'health-ping',
+        shortdesc='System health ping selfcheck',
+        longdesc='System health agent that measures the health status of interfaces by pinging and updates the #health-ping attribute.')
+    agent.add_parameter(
+        'state',
+        shortdesc='State file',
+        longdesc='Location to store the resource state in',
+        default=f'/var/run/health-ping-{ocf.OCF_RESOURCE_INSTANCE}.state')
+    agent.add_parameter(
+        'dampening',
+        shortdesc='time to wait before rewrite',
+        longdesc='The time to wait (dampening) in seconds for further changes before writing',
+        content_type='integer',
+        default=30)
+    agent.add_parameter(
+        'dest_ips',
+        shortdesc='Destination IPs',
+        longdesc='Comma separated list of destination IPs to check against',
+        required=True)
+    agent.add_parameter(
+        'source_ifaces',
+        longdesc='Comma separated list of source interfaces to check using.',
+        shortdesc='Source interfaecs',
+        required=True)
+    agent.add_parameter(
+        'allowed_fail_dests',
+        longdesc='Number of destinations that can fail per source interface',
+        shortdesc='Allowed dest failcount',
+        content_type='integer',
+        default=0)
+    agent.add_parameter(
+        'allowed_fail_sources',
+        longdesc='Number of source interfaces that can fail',
+        shortdesc='Allowed source failcount',
+        content_type='integer',
+        default=0)
+    agent.add_parameter(
+        'timeout',
+        longdesc='Timeout for ping',
+        shortdesc='ping timeout',
+        content_type='integer',
+        default=3)
+    agent.add_parameter(
+        'count',
+        longdesc=' Number of packets to send during ping',
+        shortdesc='ping count',
+        content_type='integer',
+        default=2)
+
+    agent.add_action('start', timeout=30, handler=start)
+    agent.add_action('stop', timeout=10, handler=stop)
+    agent.add_action('monitor', timeout=30, interval=30, handler=monitor)
+    agent.add_action('reload', timeout=20, handler=start)
+    agent.run()
+
+if __name__ == '__main__':
+    main()
