@@ -51,21 +51,21 @@ def cmd(cmnd):
 
 def lnetctl(cmnd):
     '''lnetctl wrapper with yaml loading.'''
-    o, r = cmd(['/usr/sbin/lnetctl']+cmnd)
+    o, r = cmd(['lnetctl']+cmnd)
     try:
         return yaml.safe_load(o), r
     except:
         return o, r
 
-def start(state):
+def health_lnet_start(state):
     '''OCF compatible start function.'''
-    o, r = cmd(['/usr/sbin/modprobe','lnet'])
+    o, r = cmd(['modprobe','lnet'])
     if r > 0:
         return ocf.OCF_ERR_INSTALLED
     open(state, 'a').close()
     return ocf.OCF_SUCCESS
 
-def stop(state):
+def health_lnet_stop(state):
     '''OCF compatible stop function.'''
     if os.path.exists(state):
         os.remove(state)
@@ -117,10 +117,10 @@ On too many failures, flag health as red, otherwise green.'''
         health = 'red'
     else:
         health = 'green'
-    o, r = cmd(['/usr/sbin/attrd_updater','-n','#health-lnet','-B',health,'-d',f'{dampening}'])
+    o, r = cmd(['attrd_updater','-n','#health-lnet','-B',health,'-d',f'{dampening}'])
     return r
 
-def monitor(state, source_net, dest_nids, timeout, allowed_fail_dests, allowed_fail_sources, dampening):
+def health_lnet_monitor(state, source_net, dest_nids, timeout, allowed_fail_dests, allowed_fail_sources, dampening):
     '''OCF compatible monitor function.'''
     if os.path.exists(state):
         if update(source_net, dest_nids, timeout, allowed_fail_dests, allowed_fail_sources, dampening) == 0:
@@ -173,9 +173,9 @@ def main():
         content_type='integer',
         default=3)
 
-    agent.add_action('start', timeout=30, handler=start)
-    agent.add_action('stop', timeout=10, handler=stop)
-    agent.add_action('monitor', timeout=30, interval=30, handler=monitor)
+    agent.add_action('start', timeout=30, handler=health_lnet_start)
+    agent.add_action('stop', timeout=10, handler=health_lnet_stop)
+    agent.add_action('monitor', timeout=30, interval=30, handler=health_lnet_monitor)
     agent.add_action('reload', timeout=20, handler=start)
     agent.run()
 
