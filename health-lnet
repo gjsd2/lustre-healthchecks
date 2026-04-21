@@ -176,7 +176,7 @@ def main():
     agent.add_action('start', timeout=30, handler=health_lnet_start)
     agent.add_action('stop', timeout=10, handler=health_lnet_stop)
     agent.add_action('monitor', timeout=30, interval=30, handler=health_lnet_monitor)
-    agent.add_action('reload', timeout=20, handler=start)
+    agent.add_action('reload', timeout=20, handler=health_lnet_start)
     agent.run()
 
 if __name__ == '__main__':
