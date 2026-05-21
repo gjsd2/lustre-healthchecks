@@ -7,7 +7,7 @@
 # Description:  Detects issues with lnet connections in a Lustre filesystem
 # Written by:   Gwen Dawes
 # Release Date: 01 May 2026
-# Release Version: 0.10.1
+# Release Version: 0.10.2
 # Copyright (c) 2026 University of Cambridge
 
 #
@@ -89,34 +89,39 @@ def test_snid(snid):
 def update(source_net, dest_nids, timeout, allowed_fail_dests, allowed_fail_sources, dampening):
     '''Figure out the source nids from the net, then lnetctl ping all destinations from all sources
 On too many failures, flag health as red, otherwise green.'''
+    health = 'yellow'
     dest_nids = dest_nids.split(',')
     source_nids=[]
     networks, r = lnetctl(['net','show'])
-    ocf.logger.debug(f'source_net: {source_net}')
-    for net in networks['net']:
-        if 'net type' in net and net['net type'] == source_net:
-            if 'local NI(s)' in net:
-                source_nids = net['local NI(s)']
-    ocf.logger.debug(f'source_nids: {source_nids}')
-    failed_snids=0
-    for snid in source_nids:
-        if not test_snid(snid):
-            ocf.logger.warning(f'{snid} failed testing for up state.')
-            failed_snids += 1
-        else:
-            failed_dnids=0
-            for dnid in dest_nids:
-                o, r = lnetctl(['ping',dnid,'--timeout',f'{timeout}','--source',snid['nid']])
-                if r > 0:
-                    ocf.logger.warning(f'pinging {dnid} from {snid["nid"]} failed')
-                    failed_dnids += 1
-            if failed_dnids > int(allowed_fail_dests):
-                ocf.logger.warning(f'{snid} failed too many destinations.')
-                failed_snids += 1
-    if failed_snids > int(allowed_fail_sources):
+    if r > 0:
+        ocf.logger.warning(f'RC from lnetctl: {r}. Returned data: {networks}')
         health = 'red'
     else:
-        health = 'green'
+        ocf.logger.debug(f'source_net: {source_net}')
+        for net in networks['net']:
+            if 'net type' in net and net['net type'] == source_net:
+                if 'local NI(s)' in net:
+                    source_nids = net['local NI(s)']
+        ocf.logger.debug(f'source_nids: {source_nids}')
+        failed_snids=0
+        for snid in source_nids:
+            if not test_snid(snid):
+                ocf.logger.warning(f'{snid} failed testing for up state.')
+                failed_snids += 1
+            else:
+                failed_dnids=0
+                for dnid in dest_nids:
+                    o, r = lnetctl(['ping',dnid,'--timeout',f'{timeout}','--source',snid['nid']])
+                    if r > 0:
+                        ocf.logger.warning(f'pinging {dnid} from {snid["nid"]} failed')
+                        failed_dnids += 1
+                if failed_dnids > int(allowed_fail_dests):
+                    ocf.logger.warning(f'{snid} failed too many destinations.')
+                    failed_snids += 1
+        if failed_snids > int(allowed_fail_sources):
+            health = 'red'
+        else:
+            health = 'green'
     o, r = cmd(['attrd_updater','-n','#health-lnet','-B',health,'-d',f'{dampening}'])
     return r
 
